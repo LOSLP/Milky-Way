@@ -1,216 +1,159 @@
-# First Container Creation
+# Container Terra Configuration
 
 ## Objective
 
-Perform the necessary configurations to create the first container in the infrastructure.
-## Context
-
-This documentation was prepared after resolving issue INC-Incorrect Storage Partitioning. For details about the changes made during that stage, refer 
-to [Incorrect Storage Partitioning](https://github.com/LOSLP/Milky-Way/blob/main/docs/incidents/02-incorrect-storage-partitioning.md).
+Complete the container configuration, making it fully operational and accessible through the network.
 
 ## Configuration
 
-### Incus Installation
+### Hostname
 
-Incus was not available for installation through the default Rocky Linux repositories. To install it, I first had to enable the CRB repository and add and enable the Incus packages hosted 
-on COPR. Only after completing these steps was I able to install Incus.
+I configured the hostname inside the Debian system using `hostnamectl`, setting it permanently to `terra`.
 
-<img width="1014" height="283" alt="image" src="https://github.com/user-attachments/assets/c35ee910-c1e5-4372-89ab-62ccb2736ecf" />
+<img width="628" height="237" alt="image" src="https://github.com/user-attachments/assets/f048826c-fbfb-4c94-b7ce-4343a342a404" />
 
-### Bridge Configuration
+### System Time
 
-Although there are several ways to configure container networking, I decided to use a Linux bridge. Since my networking knowledge was still limited at this stage, I considered a bridge a 
-simpler option to configure and manage.
+System containers generally share the host's system clock because they use the host kernel. Therefore, I only needed to configure the container's time zone to match the one used by the host.
 
-The networking architecture is relatively straightforward. A virtual Ethernet (veth) interface connects the container to the bridge on the host. The bridge provides Layer 2 connectivity, 
-while the host handles IPv4 forwarding between the bridge network and its primary network interface. NAT is then used to allow containers to access the internet through the host.
+<img width="685" height="188" alt="image" src="https://github.com/user-attachments/assets/74c8ecf0-b2fd-48e8-8517-8d0cb720c974" />
 
-Incus allows users to create and manage bridge interfaces directly. This approach provides several conveniences, such as DHCP and firewall management. However, I decided to create the bridge 
-manually and configure Incus to use it.
+### Network Configuration
 
-I chose this approach because I wanted to understand how Linux bridges work and gain more control over the network configuration. By managing the bridge externally, both the bridge 
-configuration and firewall rules remain under my responsibility, rather than being managed by Incus.
+Debian uses `systemd-networkd` as its default network manager. However, I decided to standardize network management across the environment by replacing it with NetworkManager, which is also used on the host.
 
-Rocky Linux comes with NetworkManager enabled by default, so I used it to create and configure the bridge.
+Since the virtual network interface was created by Incus rather than NetworkManager, it was not automatically managed by NetworkManager.
 
-I named the bridge `br-terra` and assigned it the IPv4 address `10.10.10.1/24`, establishing the `10.10.10.0/24` network.
+To make NetworkManager manage this interface, I created a connection profile under `/etc/NetworkManager/system-connections`, using the interface name as the filename, followed by the appropriate NetworkManager configuration extension.
 
-I chose this name because I intend to connect a container running Samba 4 to this bridge.
+In this file, I defined the settings required for the container's network connection. I also configured the DNS servers and disabled IPv6, since it would not be used in this environment.
 
-Initially, I created only one bridge. However, I plan to create a separate bridge for each container in the future, providing network isolation by placing each container on a different 
-network.
+The container's IP address and gateway had already been configured during the initial container creation stage, as documented in [First Container Creation](https://github.com/LOSLP/Milky-Way/blob/main/docs/containers/01-first-container-creation.md).
 
-<img width="1181" height="767" alt="image" src="https://github.com/user-attachments/assets/ed018f71-9914-49cd-a52b-0c23525b5563" />
+<img width="1181" height="695" alt="image" src="https://github.com/user-attachments/assets/1585e769-1850-4e7b-b390-d2925f7bfb08" />
 
-### Storage Configuration
+### System Update
 
-Using the Logical Volume previously dedicated to Incus, I mounted its filesystem under `/srv/incus`.
+After establishing internet connectivity, I updated the Debian system to ensure that the installed packages were up to date.
 
-I then created an Incus storage pool named `incus`, configured to use that directory.
+<img width="834" height="192" alt="image" src="https://github.com/user-attachments/assets/b3624ac8-8dbe-49fc-834f-f4df5f2b9204" />
 
-This storage pool will be used to store the containers and their associated files.
+### User, Group, Bash, PAM and SSH Configuration
 
-<img width="680" height="249" alt="image" src="https://github.com/user-attachments/assets/03fe7b43-160b-46fd-8ad5-f34d2461fc3f" />
+The user, group, Bash, PAM and SSH configurations follow the same standards previously established on the host. To avoid repeating the same explanations, I will only summarize the main points here.
 
-### User Namespace Configuration
+I created two users:
 
-I configured subordinate UID and GID ranges for the root user on the host. The purpose is to ensure that root and other users inside the containers do not share the same UID and GID values 
-as users on the Data Center host.
-
-This adds an additional layer of isolation. If a container is compromised, the root user inside it will not automatically have root privileges on the host.
-
-To accomplish this, I added the following entries to `/etc/subuid` and `/etc/subgid`:
-
-```text
-root:1000000:1048576
-```
-
-This configuration defines a range of 1,048,576 subordinate UIDs and GIDs starting at ID 1000000, available for user ID mapping.
-
-Although the containers are created and managed by root on the host, this mapping also applies to root and other users inside the containers.
-
-As a result, root inside a container has UID and GID 0 within that container, but its corresponding IDs on the Data Center host are mapped to values within the configured subordinate ranges.
-
-When configuring the container profile, I will use the `security.idmap.isolated` setting. This instructs Incus to allocate separate UID and GID mapping ranges for each container.
-
-Each isolated container receives its own range of 65,536 UIDs and GIDs, selected from the ranges defined in `/etc/subuid` and `/etc/subgid`.
-
-This prevents containers from sharing the same mapped user ID ranges and provides an additional layer of isolation between them.
-
-<img width="512" height="179" alt="image" src="https://github.com/user-attachments/assets/7687859d-ca93-4af8-a259-c25ef59c593e" />
-
-### Initial Profile Creation
-
-Incus allows configuration profiles to be created and assigned to containers. Once a profile is attached to a container, the container inherits the configuration defined in that profile.
-
-Initially, I created a single profile dedicated to the container that will host Samba 4. For this reason, I named it `samba-server`.
-
-The profile includes the following configurations:
-
-- Automatic container startup after the host boots.
+- `voyager`: An intermediate account allowed to log in through SSH, without administrative privileges.
     
-- CPU limit of 1 core.
+- `octavio`: The final administrative account, used to perform privileged operations.
     
-- Memory limit of 1 GiB.
+
+The `voyager` user cannot switch directly to root because it does not have the required privileges and is also subject to the PAM restrictions. Administrative access must therefore be obtained by switching to `octavio` first.
+
+The Bash and SSH configurations follow the same approach documented for the host. The SSH banner also follows the same configuration, with the container displaying its own hostname, `terra`, instead of `sol`.
+
+For further details about these configurations, refer to the previous documentation: [Security Configuration](https://github.com/LOSLP/Milky-Way/blob/main/docs/host/03-security-configuration.md).
+
+<img width="951" height="554" alt="image" src="https://github.com/user-attachments/assets/9994d324-7083-4ab0-b48c-872ab381a1d0" />
+
+### Samba Installation and Configuration
+
+The original purpose of this container was to operate as a file server using Samba 4. Therefore, I installed Samba and configured it to provide file-sharing services.
+#### Samba User and Group
+
+I created a dedicated group named `samba-users` and added the `octavio` user to it. I then added `octavio` to the Samba user database, allowing the account to authenticate when accessing the share.
+
+<img width="999" height="94" alt="image" src="https://github.com/user-attachments/assets/4391a35b-963b-4110-b7a6-fdefa439b0c3" />
+
+#### Shared Directory
+
+I created a dedicated directory at `/srv/samba` to store the files made available through the Samba share.
+
+I configured its ownership and permissions as follows:
+
+- Owner: `root`
     
-- Process limit of 200.
+- Group: `samba-users`
     
-- UID/GID mapping isolation.
+- Permissions: `2770`
     
-- Network interface type set to bridge.
+
+These permissions allow the owner and group to read, write and access the directory, while denying access to other users.
+
+I also enabled the setgid bit on the directory. This ensures that files and subdirectories created inside it inherit the `samba-users` group, regardless of the primary group of the user creating them.
+
+<img width="628" height="46" alt="image" src="https://github.com/user-attachments/assets/c48a1d3c-6bf9-4574-82d1-0c4997e3dfa1" />
+
+#### Samba Configuration
+
+Before modifying the Samba configuration, I backed up the original `smb.conf` file by copying it to `smb-bkp`.
+
+I then cleared the original file and added the configuration required for this environment.
+
+The configuration is organized into two sections:
+
+- `[global]`: Defines the server identification, authentication settings and network access restrictions.
     
-- Network bridge set to `br-terra`.
+- `[files]`: Defines the shared directory and its access permissions.
     
-- Virtual network interface using the `nic` device type.
-    
-- Root disk mounted at `/`.
-    
-- Storage pool set to `incus`.
-    
-- Disk device type set to `disk`.
 
-<img width="603" height="523" alt="image" src="https://github.com/user-attachments/assets/34690651-c685-4e3f-b617-583a045c7ec9" />
+The server uses user-level authentication (`security = user`). Network access is restricted through the configured interface and the `hosts allow` directive, which permits connections originating from the WireGuard network (`10.0.0.0/24`).
 
-### Initial Container Creation
+The `files` share points to `/srv/samba`. Directory browsing is disabled through `browseable = no`, but the share remains available for direct access.
 
-I decided to use system containers in my infrastructure and selected Debian Trixie as the operating system for my first container.
+Access is restricted to members of the `samba-users` group through `valid users`. The `write list` directive grants these users write access, overriding the default read-only behavior defined by `read only = yes`. Guest access is disabled.
 
-Following my infrastructure planning, I named the first container `terra`.
+The complete configuration is shown below.
 
-I assigned the previously created `samba-server` profile to it, allowing the container to inherit the configurations defined in that profile.
+<img width="617" height="814" alt="image" src="https://github.com/user-attachments/assets/f625a698-8842-4557-922f-f9f63197bb2b" />
 
-When the container started, Incus created its virtual network interface. However, since I was not using an Incus-managed bridge, the network interface did not receive an IP address 
-automatically through DHCP.
-
-Therefore, I manually assigned an IP address to the interface. Following the address range configured for the bridge, I selected `10.10.10.2/24`.
-
-I also configured the container's route using the IP address of the `br-terra` bridge (`10.10.10.1`) as its gateway.
-
-<img width="1014" height="319" alt="image" src="https://github.com/user-attachments/assets/aee3b1ad-8a3d-4cd8-a44c-961995d9e4be" />
-
+Since the main purpose of this container is file sharing, I focused on the options required for this service rather than configuring additional Samba features, such as printer sharing.
 ### Firewall Configuration
 
-In addition to the firewall rules that were already in place, I created new rules to allow the container to access the internet.
+I decided not to install or configure a separate firewall inside the container. Instead, the host remains responsible for firewall management across the environment.
 
-Initially, this connectivity will be necessary to update the operating system and install Samba 4.
+This decision is based on the network architecture already implemented. Since the container does not have a public IP address and relies on the host for external network access, I considered it more practical to manage the firewall rules directly on the host.
 
-I also decided to organize the firewall rules into separate files instead of keeping everything in a single file, as I had previously done with `firewall.nft`.
+This approach keeps a single firewall configuration responsible for controlling traffic to and from the container, making administration and auditing easier.
+#### Host Firewall
 
-I created two files:
+To allow the container to initiate connections to devices connected through WireGuard, I added the following rule to `filter.nft`, under the `forward` chain:
 
-- `filter.nft`: Contains the filtering tables and their associated rules.
-    
-- `nat.nft`: Contains the NAT tables and their associated rules.
-    
-
-This organization makes the firewall configuration easier to manage and maintain.
-
-The new filtering rules are as follows:
-
-**Input:**
-
-- Allow network traffic arriving from the `br-terra` bridge to the Data Center host.
-    
-
-**Forward:**
-
-- Allow SSH traffic from the WireGuard interface to the `terra` container through the `br-terra` bridge.
-    
-- Allow network traffic forwarded from the `br-terra` bridge to the Data Center network interface `ens18`.
-    
-- Allow network traffic forwarded from the WireGuard interface to the `br-terra` bridge.
-    
-- Allow established and related connections.
-    
-
-The NAT rules are:
-
-- Apply masquerading to traffic originating from the `br-terra` network and leaving through the Data Center network interface `ens18`. This allows the containers to access external
-networks without requiring a fixed source IP address.
-
-<img width="889" height="840" alt="image" src="https://github.com/user-attachments/assets/f8fdc304-26b4-41c9-800f-3b4eb14eed33" />
-
-### Kernel Configuration
-
-I also had to modify a kernel setting to allow the Data Center host to forward IPv4 traffic between network interfaces.
-
-Even with the appropriate firewall rules in place, traffic forwarding would not work without enabling this kernel feature.
-
-To make this configuration persistent, I created a file named `01-rede.conf` under `/etc/sysctl.d`.
-
-Inside the file, I added the following setting:
-
-```ini
-net.ipv4.ip_forward = 1
+```nft
+iif "br-terra" oif "wg0" accept
 ```
 
-This enables IPv4 forwarding, allowing the server to operate as a router and forward packets between network interfaces.
+This rule allows traffic forwarded from the `br-terra` bridge to the WireGuard interface.
 
-After creating the file, I executed the following command to load and apply the system's sysctl configurations:
+The opposite direction, from WireGuard to `br-terra`, had already been configured and documented during the initial container creation stage.
 
-```bash
-sysctl --system
-```
+I did not add specific port or source IP restrictions to these forwarding rules. At this stage, the WireGuard network only had my Windows machine as an authorized peer. Therefore, I chose to rely on WireGuard peer authentication to control which devices could establish connections through the VPN, rather than duplicating these restrictions in the host firewall.
 
-It would also be possible to enable IPv4 forwarding directly through a command. However, that approach would not provide the persistent configuration I wanted.
+This decision also allows the container to initiate connections to authorized devices on the WireGuard network without requiring additional firewall rules for each service or port.
+#### Windows Firewall
 
-By storing the setting in `/etc/sysctl.d`, the system automatically loads it during startup, ensuring that IPv4 forwarding remains enabled after server reboots.
+To allow the container to access a shared directory on Windows, I also configured an inbound rule in Windows Defender Firewall.
 
-<img width="797" height="215" alt="image" src="https://github.com/user-attachments/assets/60a03e91-3d78-4241-a6d6-9a189e80f156" />
+The rule was associated with the WireGuard application and configured to allow incoming connections. I did not specify a particular port, since the communication was intended to take place through the WireGuard network.
 
-### WireGuard Configuration
+I relied on the restricted set of authorized WireGuard peers to limit which devices could reach the Windows machine through the VPN.
 
-Since I intend to access the container directly without first logging in to the Data Center host, I plan to configure SSH on the container later, allowing connections only through the 
-WireGuard interface.
+On Windows, I created a directory named `smb` under `C:\` and shared it on the network. This allowed the Linux container to access the Windows share through the WireGuard connection.
+### Connectivity Testing
 
-To prepare for this, I added the container's IP address (`10.10.10.2/32`) to the `AllowedIPs` setting in the WireGuard peer configuration on my Windows client, alongside the existing 
-WireGuard network (`10.0.0.0/24`).
+After completing the configuration, I tested file sharing in both directions to verify that the Samba service and network access were working as expected.
 
-This configuration allows the Windows client to route traffic destined for the container through the WireGuard tunnel, in addition to accessing the Data Center host.
+**Windows to Linux**
 
-Since IPv4 forwarding is enabled on the Data Center host and the firewall rules allow traffic to be forwarded from the WireGuard interface to the `br-terra` bridge, the host forwards 
-incoming requests to the container's internal IP address.
+I accessed the Samba share hosted on the `terra` container from Windows through the WireGuard connection. The connection was successful, confirming that the Windows client could access the Linux file server.
 
-This allows me to access the container directly through SSH over the VPN, without requiring a public IP address on the container or an intermediate SSH session to the Data Center host.
+<img width="695" height="155" alt="image" src="https://github.com/user-attachments/assets/4dc60c1d-b37e-40f9-9a88-f1aeeeee3889" />
 
-<img width="425" height="154" alt="image" src="https://github.com/user-attachments/assets/44517f96-4adb-4a2f-ad21-a808bacece35" />
+**Linux to Windows**
+
+I also accessed the shared directory created on Windows (`C:\smb`) directly from the `terra` container. This test was successful as well, confirming that the container could initiate connections to Windows through the WireGuard network.
+
+Both tests confirmed that file sharing was working in both directions and that the firewall and network configurations allowed the intended communication.
+
+<img width="895" height="239" alt="image" src="https://github.com/user-attachments/assets/e9622b5e-a218-4bd1-af2e-b76c0b95b9b9" />
